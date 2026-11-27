@@ -32,6 +32,12 @@ function writeZstdEvents(filePath, events) {
   fs.writeFileSync(filePath, zlib.zstdCompressSync(Buffer.from(jsonl, 'utf8')));
 }
 
+function appendZstdFrame(filePath, events) {
+  const jsonl = events.map((e) => JSON.stringify(e)).join('\n') + '\n';
+  fs.mkdirSync(path.dirname(filePath), { recursive: true });
+  fs.appendFileSync(filePath, zlib.zstdCompressSync(Buffer.from(jsonl, 'utf8')));
+}
+
 function createFakeDshBinary(binPath) {
   const script = `#!${process.execPath}
 import fs from 'node:fs';
@@ -165,6 +171,48 @@ test('buildCleanDshEnv strips polluted GIT_CONFIG_*, API keys, proxies, and sess
   assert.equal(env.DSH_HOME, '/tmp/dsh-home');
   assert.equal(env.AGY_BIN, '/opt/agy');
   assert.ok(env.PATH.startsWith(path.dirname(process.execPath)));
+});
+
+test('waitForTurnQuiescence reads multi-frame concatenated zstd logs and tolerates a torn trailing frame', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-multiframe-zstd-'));
+  const zstdFile = path.join(tmpDir, 'session.v4.jsonl.zstd');
+  try {
+    // Emulate real DSH persistence: header in frame 1, each event batch appended as a new zstd frame
+    appendZstdFrame(zstdFile, [{ type: 'session', version: 4, id: 'session-multi' }]);
+    appendZstdFrame(zstdFile, [
+      { seq: 1, type: 'turn/start', data: { turn: 1 } },
+      { seq: 2, type: 'turn/end', data: { turn: 1 } },
+    ]);
+    appendZstdFrame(zstdFile, [{ seq: 3, type: 'turn/start', data: { turn: 2 } }]);
+
+    const openState = inspectSessionTurnState(zstdFile);
+    assert.equal(openState.eventCount, 4);
+    assert.equal(openState.turnOpen, true);
+    assert.equal(openState.openTurn, 2);
+
+    // Simulate torn trailing bytes during an in-progress flush; previously committed frames stay readable
+    const validBytes = fs.readFileSync(zstdFile);
+    fs.writeFileSync(zstdFile, Buffer.concat([validBytes, Buffer.from([0x28, 0xb5, 0x2f, 0xfd, 0x04])]));
+    const tornState = inspectSessionTurnState(zstdFile);
+    assert.equal(tornState.turnOpen, true);
+    assert.equal(tornState.openTurn, 2);
+
+    // Restore valid prefix and append turn/end as frame 4 after a short delay
+    fs.writeFileSync(zstdFile, validBytes);
+    setTimeout(() => {
+      appendZstdFrame(zstdFile, [{ seq: 4, type: 'turn/end', data: { turn: 2 } }]);
+    }, 220);
+
+    const res = await waitForTurnQuiescence(zstdFile, {
+      timeoutMs: 3_000,
+      pollMs: 70,
+      settleMs: 40,
+    });
+    assert.equal(res.settled, true);
+    assert.equal(res.waitedForTurn, 2);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
 });
 
 test('waitForTurnQuiescence waits for zstd turn/end before resolving', async () => {

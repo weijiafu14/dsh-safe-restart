@@ -1,6 +1,6 @@
 {
   "name": "dsh-safe-restart",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Zero-downtime canary preflight, turn-aware safe restart, and Remote-verified auto-rollback skill for DeepSeek Harness",
   "type": "module",
   "license": "MIT",

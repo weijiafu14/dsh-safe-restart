@@ -177,9 +177,87 @@ export async function verifyDshHttpBootstrap(bootstrapUrl, timeoutMs = 3_000) {
   };
 }
 
+const ZSTD_FRAME_MAGIC = 0xfd2fb528;
+const ZSTD_SKIPPABLE_MASK = 0xfffffff0;
+const ZSTD_SKIPPABLE_MAGIC = 0x184d2a50;
+
 /**
- * Decompress a DSH `.v4.jsonl.zstd` session log using Node's built-in `zlib.zstdDecompressSync`
- * with automatic CLI `zstd -dc` fallback.
+ * Scan structurally complete Zstandard frames (RFC 8878) in a concatenated
+ * `.v4.jsonl.zstd` buffer without relying on magic-byte heuristics.
+ * Tolerates a truncated final frame during concurrent DSH log appends.
+ */
+export function scanZstdFrames(buffer) {
+  const frames = [];
+  let offset = 0;
+
+  while (offset < buffer.length) {
+    const start = offset;
+    if (buffer.length - offset < 4) return { frames, tornStart: start };
+    const magic = buffer.readUInt32LE(offset);
+
+    if ((magic & ZSTD_SKIPPABLE_MASK) === ZSTD_SKIPPABLE_MAGIC) {
+      if (buffer.length - offset < 8) return { frames, tornStart: start };
+      const skipSize = buffer.readUInt32LE(offset + 4);
+      const end = offset + 8 + skipSize;
+      if (end > buffer.length) return { frames, tornStart: start };
+      offset = end;
+      continue;
+    }
+
+    if (magic !== ZSTD_FRAME_MAGIC) {
+      throw new Error(`Invalid Zstandard frame magic 0x${magic.toString(16)} at byte ${offset}`);
+    }
+    offset += 4;
+
+    if (offset >= buffer.length) return { frames, tornStart: start };
+    const descriptor = buffer.readUInt8(offset);
+    offset += 1;
+    if ((descriptor & 0x18) !== 0) {
+      throw new Error(`Invalid Zstandard reserved header bit at byte ${offset - 1}`);
+    }
+
+    const contentSizeFlag = descriptor >>> 6;
+    const singleSegment = (descriptor & 0x20) !== 0;
+    const checksum = (descriptor & 0x04) !== 0;
+    const dictFlag = descriptor & 0x03;
+    const dictBytes = dictFlag === 3 ? 4 : dictFlag;
+    const contentSizeBytes =
+      contentSizeFlag === 0 ? (singleSegment ? 1 : 0) : 1 << contentSizeFlag;
+    const headerTailBytes = (singleSegment ? 0 : 1) + dictBytes + contentSizeBytes;
+    if (buffer.length - offset < headerTailBytes) return { frames, tornStart: start };
+    offset += headerTailBytes;
+
+    for (;;) {
+      if (buffer.length - offset < 3) return { frames, tornStart: start };
+      const blockHeader = buffer.readUIntLE(offset, 3);
+      offset += 3;
+      const lastBlock = (blockHeader & 1) !== 0;
+      const blockType = (blockHeader >>> 1) & 0x03;
+      const blockSize = blockHeader >>> 3;
+      if (blockType === 0x03) {
+        throw new Error(`Invalid Zstandard reserved block type at byte ${offset - 3}`);
+      }
+      // RLE block (type 1) stores 1 byte on wire; Raw (0) and Compressed (2) store blockSize bytes
+      const payloadBytes = blockType === 0x01 ? 1 : blockSize;
+      if (buffer.length - offset < payloadBytes) return { frames, tornStart: start };
+      offset += payloadBytes;
+      if (lastBlock) break;
+    }
+
+    if (checksum) {
+      if (buffer.length - offset < 4) return { frames, tornStart: start };
+      offset += 4;
+    }
+    frames.push({ start, end: offset });
+  }
+
+  return { frames };
+}
+
+/**
+ * Decompress all complete Zstandard frames in a DSH `.v4.jsonl.zstd` session log.
+ * Node's `zlib.zstdDecompressSync` decodes only one frame per call, so multi-frame
+ * DSH logs must be sliced by frame boundary before decompressing each frame.
  */
 export function readZstdJsonlEvents(filePath) {
   if (!filePath || !fs.existsSync(filePath)) return [];
@@ -188,7 +266,12 @@ export function readZstdJsonlEvents(filePath) {
   if (compressed.byteLength === 0) return [];
   try {
     if (typeof zlib.zstdDecompressSync === 'function') {
-      text = zlib.zstdDecompressSync(compressed).toString('utf8');
+      const { frames } = scanZstdFrames(compressed);
+      const chunks = [];
+      for (const { start, end } of frames) {
+        chunks.push(zlib.zstdDecompressSync(compressed.subarray(start, end)));
+      }
+      text = Buffer.concat(chunks).toString('utf8');
     } else {
       text = execFileSync('zstd', ['-dc', filePath], {
         encoding: 'utf8',
