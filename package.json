@@ -41,6 +41,14 @@
       "optional": true
     }
   },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/weijiafu14/dsh-safe-restart.git"
+  },
+  "homepage": "https://github.com/weijiafu14/dsh-safe-restart#readme",
+  "bugs": {
+    "url": "https://github.com/weijiafu14/dsh-safe-restart/issues"
+  },
   "keywords": [
     "dsh",
     "deepseek-harness",
