@@ -1,0 +1,5 @@
+# Optional DSH plugin bundle patch when installed via `dsh plugin add`
+- insert:
+    - id: skill-safe-restart
+      name: dsh-safe-restart
+      config: {}

@@ -1,0 +1,55 @@
+{
+  "name": "dsh-safe-restart",
+  "version": "0.1.0",
+  "description": "Zero-downtime canary preflight, turn-aware safe restart, and Remote-verified auto-rollback skill for DeepSeek Harness",
+  "type": "module",
+  "license": "MIT",
+  "engines": {
+    "node": ">=22.13.0"
+  },
+  "main": "lib/index.js",
+  "exports": {
+    ".": "./lib/index.js",
+    "./cli": "./scripts/safe-restart.mjs",
+    "./package.json": "./package.json"
+  },
+  "bin": {
+    "dsh-safe-restart": "./scripts/safe-restart.mjs"
+  },
+  "files": [
+    "SKILL.md",
+    "scripts",
+    "lib",
+    "cordis.patch.yml",
+    "README.md",
+    "README.zh-CN.md",
+    "LICENSE"
+  ],
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  },
+  "scripts": {
+    "test": "node --test --test-concurrency=1 test/*.test.mjs"
+  },
+  "peerDependencies": {
+    "@deepseek-ai/cordis": "^4.0.0"
+  },
+  "peerDependenciesMeta": {
+    "@deepseek-ai/cordis": {
+      "optional": true
+    }
+  },
+  "keywords": [
+    "dsh",
+    "deepseek-harness",
+    "dsh-skill",
+    "agent-skills",
+    "safe-restart",
+    "ds-harness-remote",
+    "canary",
+    "rollback"
+  ],
+  "author": "weijiafu14"
+}
